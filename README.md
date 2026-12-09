@@ -8,6 +8,8 @@ NanoU provides remote access to Sipeed NanoKVM devices through the official UU R
 
 The [NanoKVM Go port](nanokvm-go/README.md) provides an ARMv7 SDK app that sends the device’s H.264 video and handles input from the official UU Remote app.
 
+For the **256 MB NanoKVM Go**, use the [SSH install instructions](nanokvm-go/README.md#nanokvm-go-with-256-mb-ram). Browser ZIP uploads can exhaust the device’s memory.
+
 ## Use the browserless Linux bridge
 
 The bridge runs a patched UU host as a regular Linux process. It forwards the NanoKVM Go’s hardware-encoded H.264 stream and sends keyboard and mouse input through the same firmware interface as the on-device app. The viewer is the official UU Remote app. Use a Linux x86-64 or ARM64 host with Python 3.10+ and network access to the KVM and UU services.

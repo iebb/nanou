@@ -79,6 +79,8 @@ class HostRuntime:
             "TOKIO_WORKER_THREADS": "2",
             "RUST_LOG": "warn",
         })
+        if self.sdk_manifest:
+            env["NANOU_DEVICE_LOW_MEMORY"] = "1"
         return env
 
 

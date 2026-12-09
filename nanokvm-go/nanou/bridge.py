@@ -373,7 +373,8 @@ class Bridge:
                             if no_image:
                                 self.iphone_video_recovered.set()
                                 no_image = False
-                            client.sendall(struct.pack(">I", len(frame)) + frame)
+                            client.sendall(struct.pack(">I", len(frame)))
+                            client.sendall(frame)
                             if not active:
                                 self.status("Streaming NanoKVM")
                                 active = True

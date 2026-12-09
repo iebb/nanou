@@ -19,7 +19,7 @@ use webrtc::peer_connection::{peer_connection_state::RTCPeerConnectionState, RTC
 mod low_latency;
 #[path = "h264_dimensions.rs"]
 mod h264_dimensions;
-use low_latency::{Frame, VideoBuffer, MAX_AGE};
+use low_latency::{Frame, VideoBuffer, DEVICE_QUEUE_BYTES, LINUX_QUEUE_BYTES, MAX_AGE, MAX_FRAME_BYTES};
 
 fn dimensions() -> &'static watch::Sender<Option<(u32, u32)>> {
     static DIMENSIONS: OnceLock<watch::Sender<Option<(u32, u32)>>> = OnceLock::new();
@@ -118,7 +118,7 @@ pub fn harmless_control(data: &[u8]) -> bool {
 
 async fn read_frame(stream: &mut UnixStream) -> Result<Vec<u8>, String> {
     let len = stream.read_u32().await.map_err(|e| e.to_string())? as usize;
-    if !(10..=8 * 1024 * 1024).contains(&len) {
+    if !(10..=MAX_FRAME_BYTES).contains(&len) {
         return Err("Invalid NanoKVM H.264 frame length".into());
     }
     let mut frame = vec![0; len];
@@ -156,7 +156,12 @@ pub async fn stream(pc: Arc<RTCPeerConnection>, track: Arc<VideoTrack>, idr_requ
 }
 
 async fn relay_video(mut connection: UnixStream, track: &VideoTrack, idr_request: &AtomicBool) -> Result<(), String> {
-    let buffer = Mutex::new(VideoBuffer::new());
+    let max_bytes = if std::env::var_os("NANOU_DEVICE_LOW_MEMORY").is_some() {
+        DEVICE_QUEUE_BYTES
+    } else {
+        LINUX_QUEUE_BYTES
+    };
+    let buffer = Mutex::new(VideoBuffer::new(max_bytes));
     let ready = Notify::new();
 
     // The firmware feed must keep draining even when UU's transport slows down.

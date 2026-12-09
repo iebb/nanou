@@ -6,10 +6,25 @@ This NanoKVM Go SDK app runs the 32-bit ARM UU host on the KVM. It forwards the 
 
 ## Install and link
 
-1. Build the ZIP using the instructions below. On the NanoKVM Go web console, open **Settings → Apps → Installed** and upload the generated `nanokvm-go/NanoU-armv7.zip`.
-2. Supply the local NanoKVM username, password, and verified SHA-256 fingerprint of its HTTPS certificate. The SDK stores these in the app’s device-side settings. NanoU uses them for the local KVM connection.
-3. On the device touchscreen, open **Apps → NanoU**. Scan the displayed QR code with the official UU Remote mobile app and confirm enrollment.
-4. From the same account, open the enrolled device in the official UU Remote app. If the touchscreen reports that video is unavailable, close competing KVM viewers and retry the UU session.
+### NanoKVM Go with 256 MB RAM
+
+Use the SSH installer for a fresh installation on the 256 MB Go. Uploading the ZIP through the web console can exhaust device memory because the firmware buffers the archive while installing. The SSH installer reads the ZIP on your computer and streams the extracted files directly to storage on the Go. It refuses to replace an existing installation.
+
+1. Build the ZIP and make sure you can sign in to the Go over SSH as root. If SSH is off, Sipeed documents how to enable it under **Settings → Device**. Verify the SSH host key and the NanoKVM HTTPS certificate fingerprint for your device.
+2. From the project root on your computer, run the command below. Enter the NanoKVM web password at the prompt. SSH uses your normal SSH credentials.
+
+   ```sh
+   python3 nanokvm-go/install-go.py root@192.168.1.42 nanokvm-go/NanoU-armv7.zip \
+     --tls-pin YOUR_VERIFIED_SHA256_FINGERPRINT
+   ```
+
+   Add `--kvm-user YOUR_USERNAME` if your NanoKVM web account is named something other than `admin`.
+
+### Other models and pairing
+
+For a Go+ with enough free memory, upload the ARMv7 ZIP from **Settings → Apps → Installed** and enter the local NanoKVM username, password, and verified SHA-256 HTTPS certificate fingerprint.
+
+Open **Apps → NanoU** on the touchscreen and scan its QR code with the official UU Remote mobile app. If video is unavailable, close competing KVM viewers and retry.
 
 With boot startup off, exiting the touchscreen app stops the host. The package includes a private 32-bit Linux runtime and needs no system package installation or firmware update. The ARM binary runs as an unprivileged user when the SDK launcher runs as root.
 
@@ -33,7 +48,7 @@ NanoU forwards the firmware’s H.264 stream and reports its actual display size
 
 ## Video latency
 
-The relay keeps up to five frames queued and discards frames that have spent 175 ms in the relay. If sending falls behind, it resumes at a fresh H.264 keyframe. On a constrained connection, reduce the NanoKVM video bitrate. A shorter encoder keyframe interval can also reduce the pause after a dropped frame.
+The on-device relay queues up to five H.264 frames, capped at **8 MiB of queued video**. It discards frames older than 175 ms and resumes at a fresh keyframe after falling behind. If the 256 MB model is still short on memory during a session, try 1080p at 30 fps, lower the encoder bitrate, and close other video viewers.
 
 ## Build
 
