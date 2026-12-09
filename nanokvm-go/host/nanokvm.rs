@@ -19,7 +19,7 @@ use webrtc::peer_connection::{peer_connection_state::RTCPeerConnectionState, RTC
 mod low_latency;
 #[path = "h264_dimensions.rs"]
 mod h264_dimensions;
-use low_latency::{Frame, VideoBuffer, DEVICE_QUEUE_BYTES, LINUX_QUEUE_BYTES, MAX_AGE, MAX_FRAME_BYTES};
+use low_latency::{device_queue_bytes, Frame, VideoBuffer, LINUX_QUEUE_BYTES, MAX_AGE, MAX_FRAME_BYTES};
 
 fn dimensions() -> &'static watch::Sender<Option<(u32, u32)>> {
     static DIMENSIONS: OnceLock<watch::Sender<Option<(u32, u32)>>> = OnceLock::new();
@@ -156,17 +156,16 @@ pub async fn stream(pc: Arc<RTCPeerConnection>, track: Arc<VideoTrack>, idr_requ
 }
 
 async fn relay_video(mut connection: UnixStream, track: &VideoTrack, idr_request: &AtomicBool) -> Result<(), String> {
-    let max_bytes = if std::env::var_os("NANOU_DEVICE_LOW_MEMORY").is_some() {
-        DEVICE_QUEUE_BYTES
-    } else {
-        LINUX_QUEUE_BYTES
-    };
+    let on_device = std::env::var_os("NANOU_DEVICE_LOW_MEMORY").is_some();
+    let available_budget = || device_queue_bytes(&std::fs::read_to_string("/proc/meminfo").unwrap_or_default());
+    let max_bytes = if on_device { available_budget() } else { LINUX_QUEUE_BYTES };
     let buffer = Mutex::new(VideoBuffer::new(max_bytes));
     let ready = Notify::new();
 
     // The firmware feed must keep draining even when UU's transport slows down.
     let read = async {
         let mut previous_pts: Option<u64> = None;
+        let mut next_budget_check = Instant::now() + Duration::from_secs(1);
         loop {
             let packet = tokio::time::timeout(Duration::from_secs(8), read_frame(&mut connection))
                 .await.map_err(|_| "Timed out waiting for NanoKVM H.264 video")??;
@@ -183,8 +182,17 @@ async fn relay_video(mut connection: UnixStream, track: &VideoTrack, idr_request
             let delta = previous_pts.and_then(|previous| pts.checked_sub(previous))
                 .filter(|delta| (1_000..=250_000).contains(delta)).unwrap_or(33_333);
             previous_pts = Some(pts);
-            let frame = Frame { packet, arrived: Instant::now(), duration: Duration::from_micros(delta) };
-            if buffer.lock().unwrap().push(frame) {
+            let arrived = Instant::now();
+            let budget = (on_device && arrived >= next_budget_check).then(|| {
+                next_budget_check = arrived + Duration::from_secs(1);
+                available_budget()
+            });
+            let mut buffer = buffer.lock().unwrap();
+            if let Some(bytes) = budget {
+                buffer.set_max_bytes(bytes, arrived);
+            }
+            let frame = Frame { packet, arrived, duration: Duration::from_micros(delta) };
+            if buffer.push(frame) {
                 ready.notify_one();
             }
         }

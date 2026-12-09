@@ -6,8 +6,30 @@ use std::time::{Duration, Instant};
 const MAX_FRAMES: usize = 5;
 pub const MAX_FRAME_BYTES: usize = 8 * 1024 * 1024;
 pub const DEVICE_QUEUE_BYTES: usize = MAX_FRAME_BYTES;
+const GO_PLUS_QUEUE_BYTES: usize = 16 * 1024 * 1024;
+// MemTotal can be below the advertised RAM because the firmware reserves memory.
+const GO_PLUS_MIN_TOTAL_KIB: usize = 320 * 1024;
 pub const LINUX_QUEUE_BYTES: usize = MAX_FRAMES * MAX_FRAME_BYTES;
 pub const MAX_AGE: Duration = Duration::from_millis(175);
+
+pub fn device_queue_bytes(meminfo: &str) -> usize {
+    let mut total = 0;
+    let mut available = 0;
+    for line in meminfo.lines() {
+        let Some((label, value)) = line.split_once(':') else { continue };
+        let kib = || value.split_whitespace().next()?.parse::<usize>().ok();
+        match label {
+            "MemTotal" => total = kib().unwrap_or(0),
+            "MemAvailable" => available = kib().unwrap_or(0),
+            _ => {}
+        }
+    }
+    if total < GO_PLUS_MIN_TOTAL_KIB {
+        return DEVICE_QUEUE_BYTES;
+    }
+    (available.min(total) / 8).saturating_mul(1024)
+        .clamp(DEVICE_QUEUE_BYTES, GO_PLUS_QUEUE_BYTES)
+}
 
 pub struct Frame {
     pub packet: Vec<u8>,
@@ -57,6 +79,16 @@ impl VideoBuffer {
     pub fn pop(&mut self, now: Instant) -> Option<Frame> {
         self.discard_stale(now);
         self.take_front()
+    }
+
+    pub fn set_max_bytes(&mut self, max_bytes: usize, now: Instant) {
+        self.max_bytes = max_bytes;
+        if self.queued_bytes > max_bytes {
+            while self.queued_bytes > max_bytes {
+                self.take_front();
+            }
+            self.skip_to_keyframe(now);
+        }
     }
 
     fn take_front(&mut self) -> Option<Frame> {
@@ -150,5 +182,27 @@ mod tests {
         assert!(queue.push(frame(now, true)));
         assert_eq!(queue.pop(now).unwrap().packet.len(), 1);
         assert_eq!(queue.queued_bytes, 0);
+    }
+
+    #[test]
+    fn device_budget_adapts_to_total_and_available_memory() {
+        assert_eq!(device_queue_bytes(""), DEVICE_QUEUE_BYTES);
+        assert_eq!(device_queue_bytes("MemTotal: 221184 kB\nMemAvailable: 163840 kB"), DEVICE_QUEUE_BYTES);
+        assert_eq!(device_queue_bytes("MemTotal: 458752 kB\nMemAvailable: 163840 kB"), GO_PLUS_QUEUE_BYTES);
+        assert_eq!(device_queue_bytes("MemTotal: 458752 kB\nMemAvailable: 98304 kB"), 12 * 1024 * 1024);
+        assert_eq!(device_queue_bytes("MemTotal: 458752 kB\nMemAvailable: 32768 kB"), DEVICE_QUEUE_BYTES);
+    }
+
+    #[test]
+    fn shrinking_keeps_only_decodable_frames_within_budget() {
+        let now = Instant::now();
+        let mut queue = VideoBuffer::new(4);
+        for keyframe in [true, false, true, false] {
+            assert!(queue.push(frame(now, keyframe)));
+        }
+        queue.set_max_bytes(3, now);
+        assert_eq!(queue.queued_bytes, 2);
+        assert!(queue.pop(now).unwrap().keyframe());
+        assert!(!queue.pop(now).unwrap().keyframe());
     }
 }

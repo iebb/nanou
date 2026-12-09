@@ -8,7 +8,7 @@ This NanoKVM Go SDK app runs the 32-bit ARM UU host on the KVM. It forwards the 
 
 ### NanoKVM Go with 256 MB RAM
 
-Use the SSH installer for a fresh installation on the 256 MB Go. Uploading the ZIP through the web console can exhaust device memory because the firmware buffers the archive while installing. The SSH installer reads the ZIP on your computer and streams the extracted files directly to storage on the Go. It refuses to replace an existing installation.
+Use the SSH installer for a fresh installation on the 256 MB Go. Uploading the ZIP through the web console can exhaust device memory because the firmware buffers the archive while installing. The SSH installer reads the ZIP on your computer and streams the extracted files directly to device storage. It works on both Go and Go+ and refuses to replace an existing installation.
 
 1. Build the ZIP and make sure you can sign in to the Go over SSH as root. If SSH is off, Sipeed documents how to enable it under **Settings → Device**. Verify the SSH host key and the NanoKVM HTTPS certificate fingerprint for your device.
 2. From the project root on your computer, run the command below. Enter the NanoKVM web password at the prompt. SSH uses your normal SSH credentials.
@@ -48,7 +48,9 @@ NanoU forwards the firmware’s H.264 stream and reports its actual display size
 
 ## Video latency
 
-The on-device relay queues up to five H.264 frames, capped at **8 MiB of queued video**. It discards frames older than 175 ms and resumes at a fresh keyframe after falling behind. If the 256 MB model is still short on memory during a session, try 1080p at 30 fps, lower the encoder bitrate, and close other video viewers.
+One ARMv7 build serves both the **256 MB Go** and **512 MB Go+**. NanoU reads the device’s usable and available RAM about once a second while streaming. The Go caps queued H.264 at **8 MiB**. The Go+ uses **8–16 MiB**, depending on available RAM. NanoU falls back to 8 MiB if it can’t read memory information.
+
+Both models queue up to five frames, discard frames after 175 ms, and resume from a keyframe after dropping frames. If the 256 MB model is still short on memory during a session, try 1080p at 30 fps, lower the encoder bitrate, and close other video viewers.
 
 ## Build
 
