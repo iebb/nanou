@@ -5,30 +5,33 @@ use std::time::{Duration, Instant};
 
 const MAX_FRAMES: usize = 5;
 pub const MAX_FRAME_BYTES: usize = 8 * 1024 * 1024;
-pub const DEVICE_QUEUE_BYTES: usize = MAX_FRAME_BYTES;
-const GO_PLUS_QUEUE_BYTES: usize = 16 * 1024 * 1024;
-// MemTotal can be below the advertised RAM because the firmware reserves memory.
-const GO_PLUS_MIN_TOTAL_KIB: usize = 320 * 1024;
+const MIB: usize = 1024 * 1024;
+const GO_QUEUE_BYTES: usize = 4 * MIB;
+const GO_PLUS_QUEUE_BYTES: usize = 16 * MIB;
+// Linux reports about 119 MiB on Go and 341 MiB on Go+ after reservations.
+const GO_PLUS_MIN_TOTAL_KIB: usize = 256 * 1024;
 pub const LINUX_QUEUE_BYTES: usize = MAX_FRAMES * MAX_FRAME_BYTES;
 pub const MAX_AGE: Duration = Duration::from_millis(175);
 
 pub fn device_queue_bytes(meminfo: &str) -> usize {
     let mut total = 0;
-    let mut available = 0;
+    let mut available = None;
     for line in meminfo.lines() {
         let Some((label, value)) = line.split_once(':') else { continue };
         let kib = || value.split_whitespace().next()?.parse::<usize>().ok();
         match label {
             "MemTotal" => total = kib().unwrap_or(0),
-            "MemAvailable" => available = kib().unwrap_or(0),
+            "MemAvailable" => available = kib(),
             _ => {}
         }
     }
-    if total < GO_PLUS_MIN_TOTAL_KIB {
-        return DEVICE_QUEUE_BYTES;
+    let Some(available) = available.filter(|_| total != 0) else { return GO_QUEUE_BYTES };
+    let available = available.min(total);
+    if total >= GO_PLUS_MIN_TOTAL_KIB {
+        ((available / 8).saturating_mul(1024)).clamp(4 * MIB, GO_PLUS_QUEUE_BYTES)
+    } else {
+        ((available / 16).saturating_mul(1024)).clamp(2 * MIB, GO_QUEUE_BYTES)
     }
-    (available.min(total) / 8).saturating_mul(1024)
-        .clamp(DEVICE_QUEUE_BYTES, GO_PLUS_QUEUE_BYTES)
 }
 
 pub struct Frame {
@@ -61,11 +64,16 @@ impl VideoBuffer {
 
     pub fn push(&mut self, frame: Frame) -> bool {
         self.discard_stale(frame.arrived);
+        // Leave a lone oversized keyframe ready to send, while dropping its dependent backlog.
+        if self.queued_bytes > self.max_bytes && !frame.keyframe() {
+            self.waiting_for_keyframe = true;
+            return false;
+        }
         if self.frames.len() == MAX_FRAMES || self.queued_bytes + frame.packet.len() > self.max_bytes {
             self.frames.clear();
             self.queued_bytes = 0;
             self.waiting_for_keyframe = true;
-            if frame.packet.len() > self.max_bytes { return false; }
+            if frame.packet.len() > MAX_FRAME_BYTES { return false; }
         }
         if self.waiting_for_keyframe {
             if !frame.keyframe() { return false; }
@@ -83,10 +91,14 @@ impl VideoBuffer {
 
     pub fn set_max_bytes(&mut self, max_bytes: usize, now: Instant) {
         self.max_bytes = max_bytes;
-        if self.queued_bytes > max_bytes {
-            while self.queued_bytes > max_bytes {
-                self.take_front();
-            }
+        let mut dropped = false;
+        while self.queued_bytes > max_bytes
+            && !(self.frames.len() == 1 && self.frames.front().is_some_and(Frame::keyframe))
+        {
+            self.take_front();
+            dropped = true;
+        }
+        if dropped {
             self.skip_to_keyframe(now);
         }
     }
@@ -123,7 +135,7 @@ mod tests {
     #[test]
     fn first_frame_must_be_a_keyframe() {
         let now = Instant::now();
-        let mut queue = VideoBuffer::new(DEVICE_QUEUE_BYTES);
+        let mut queue = VideoBuffer::new(GO_QUEUE_BYTES);
         assert!(!queue.push(frame(now, false)));
         assert!(queue.push(frame(now, true)));
         assert!(queue.push(frame(now, false)));
@@ -148,7 +160,7 @@ mod tests {
     fn drops_fresh_deltas_if_their_keyframe_expired() {
         let now = Instant::now();
         let later = now + MAX_AGE;
-        let mut queue = VideoBuffer::new(DEVICE_QUEUE_BYTES);
+        let mut queue = VideoBuffer::new(GO_QUEUE_BYTES);
         queue.push(frame(now, true));
         queue.push(frame(now + Duration::from_millis(30), false));
         queue.push(frame(now + Duration::from_millis(60), true));
@@ -160,7 +172,7 @@ mod tests {
     #[test]
     fn interrupted_frame_discards_remaining_deltas() {
         let now = Instant::now();
-        let mut queue = VideoBuffer::new(DEVICE_QUEUE_BYTES);
+        let mut queue = VideoBuffer::new(GO_QUEUE_BYTES);
         queue.push(frame(now, true));
         assert!(queue.pop(now).unwrap().keyframe());
         queue.push(frame(now, false));
@@ -186,11 +198,14 @@ mod tests {
 
     #[test]
     fn device_budget_adapts_to_total_and_available_memory() {
-        assert_eq!(device_queue_bytes(""), DEVICE_QUEUE_BYTES);
-        assert_eq!(device_queue_bytes("MemTotal: 221184 kB\nMemAvailable: 163840 kB"), DEVICE_QUEUE_BYTES);
-        assert_eq!(device_queue_bytes("MemTotal: 458752 kB\nMemAvailable: 163840 kB"), GO_PLUS_QUEUE_BYTES);
-        assert_eq!(device_queue_bytes("MemTotal: 458752 kB\nMemAvailable: 98304 kB"), 12 * 1024 * 1024);
-        assert_eq!(device_queue_bytes("MemTotal: 458752 kB\nMemAvailable: 32768 kB"), DEVICE_QUEUE_BYTES);
+        assert_eq!(device_queue_bytes(""), GO_QUEUE_BYTES);
+        assert_eq!(device_queue_bytes("MemTotal: 121856 kB\nMemAvailable: 65536 kB"), GO_QUEUE_BYTES);
+        assert_eq!(device_queue_bytes("MemTotal: 121856 kB\nMemAvailable: 49152 kB"), 3 * MIB);
+        assert_eq!(device_queue_bytes("MemTotal: 121856 kB\nMemAvailable: 16384 kB"), 2 * MIB);
+        assert_eq!(device_queue_bytes("MemTotal: 349436 kB\nMemAvailable: 255132 kB"), GO_PLUS_QUEUE_BYTES);
+        assert_eq!(device_queue_bytes("MemTotal: 349436 kB\nMemAvailable: 98304 kB"), 12 * MIB);
+        assert_eq!(device_queue_bytes("MemTotal: 349436 kB\nMemAvailable: 16384 kB"), 4 * MIB);
+        assert_eq!(device_queue_bytes("MemTotal: 349436 kB"), GO_QUEUE_BYTES);
     }
 
     #[test]
@@ -204,5 +219,20 @@ mod tests {
         assert_eq!(queue.queued_bytes, 2);
         assert!(queue.pop(now).unwrap().keyframe());
         assert!(!queue.pop(now).unwrap().keyframe());
+    }
+
+    #[test]
+    fn oversized_keyframe_survives_shrinking_and_pending_deltas() {
+        let now = Instant::now();
+        let mut queue = VideoBuffer::new(4);
+        let mut keyframe = frame(now, true);
+        keyframe.packet.resize(6, 0);
+        assert!(queue.push(keyframe));
+        queue.set_max_bytes(2, now);
+        assert!(!queue.push(frame(now, false)));
+        assert_eq!(queue.pop(now).unwrap().packet.len(), 6);
+        assert!(!queue.push(frame(now, false)));
+        assert!(queue.push(frame(now, true)));
+        assert!(queue.push(frame(now, false)));
     }
 }

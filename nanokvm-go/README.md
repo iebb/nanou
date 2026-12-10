@@ -48,7 +48,9 @@ NanoU forwards the firmware’s H.264 stream and reports its actual display size
 
 ## Video latency
 
-One ARMv7 build serves both the **256 MB Go** and **512 MB Go+**. NanoU reads the device’s usable and available RAM about once a second while streaming. The Go caps queued H.264 at **8 MiB**. The Go+ uses **8–16 MiB**, depending on available RAM. NanoU falls back to 8 MiB if it can’t read memory information.
+One ARMv7 build serves both models. Linux sees about **119 MiB usable RAM on the Go** (256 MB installed) and **341 MiB on the Go+** (512 MB installed, measured at 341.2 MiB). Firmware reservations can affect these totals.
+
+NanoU checks usable and available RAM about once a second while streaming. It budgets **2–4 MiB** for the Go’s H.264 queue and **4–16 MiB** for the Go+ queue, shrinking the budget as available RAM falls. If memory information is unavailable, it uses 4 MiB. A single keyframe up to 8 MiB may occupy the queue by itself to keep high-resolution video decodable.
 
 Both models queue up to five frames, discard frames after 175 ms, and resume from a keyframe after dropping frames. If the 256 MB model is still short on memory during a session, try 1080p at 30 fps, lower the encoder bitrate, and close other video viewers.
 

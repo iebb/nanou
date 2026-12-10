@@ -10,6 +10,8 @@ NanoU 可通过官方 UU 远程客户端或 NanoU 浏览器控制端远程操作
 
 **256 MB 内存的 NanoKVM Go** 请使用 [SSH 安装方式](nanokvm-go/README.zh-CN.md#256-mb-内存的-nanokvm-go)。从网页上传 ZIP 可能耗尽设备内存。
 
+Linux 可使用的内存约为 **119 MiB（Go）** 和 **341 MiB（Go+）**。NanoU 会根据可用内存调整视频队列。 [内存限制](nanokvm-go/README.zh-CN.md#视频延迟)
+
 ## 使用无需浏览器的 Linux 桥接
 
 桥接程序以普通 Linux 进程运行。它沿用设备端应用的固件接口，直接转发 NanoKVM Go 硬件编码的 H.264 视频，并发送键盘、鼠标输入。控制端使用官方 UU 远程客户端。Linux 主机需为 x86-64 或 ARM64，安装 Python 3.10 或以上版本，并能访问 KVM 和 UU 服务。
